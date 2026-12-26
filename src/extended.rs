@@ -144,10 +144,13 @@ pub(crate) fn unfilter_alpha(plane: &mut [u8], width: usize, filtering_method: F
     if let FilteringMethod::None = filtering_method {
         return;
     }
-    for i in 0..plane.len() {
-        let predictor =
-            alpha_predictor(i % width, i / width, width, filtering_method, |j| plane[j]);
-        plane[i] = predictor.wrapping_add(plane[i]);
+    // By row and column: no division per pixel (slow on the small targets this is for).
+    for y in 0..plane.len() / width {
+        for x in 0..width {
+            let predictor = alpha_predictor(x, y, width, filtering_method, |j| plane[j]);
+            let i = y * width + x;
+            plane[i] = predictor.wrapping_add(plane[i]);
+        }
     }
 }
 
