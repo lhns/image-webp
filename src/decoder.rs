@@ -740,6 +740,52 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
         Ok(())
     }
 
+    /// Decodes a still lossy image as `read_image` does, but row by row: each run of finished
+    /// rows (16 at most) goes to `f(first_row, rows)`, in `read_image`'s layout, as soon as it is
+    /// final. The decoder holds two macroblock rows of the frame rather than all of it, and an
+    /// alpha plane (decoded first, at full size), so the caller can shrink the image as it comes.
+    ///
+    /// Fails with `UnsupportedFeature` for a lossless or animated image: lossless
+    /// back-references reach any earlier pixel, so those decode whole with `read_image`.
+    pub fn read_image_rows(&mut self, mut f: impl FnMut(u32, &[u8])) -> Result<(), DecodingError> {
+        let range = match self.chunks.get(&WebPRiffChunk::VP8) {
+            Some(range) if !self.is_animated() => range.clone(),
+            _ => {
+                return Err(DecodingError::UnsupportedFeature(
+                    "row-wise decoding of lossless or animated images".to_owned(),
+                ))
+            }
+        };
+        let (Ok(width), Ok(height)) = (u16::try_from(self.width), u16::try_from(self.height))
+        else {
+            return Err(DecodingError::InconsistentImageSizes);
+        };
+        let upsampling = self.webp_decode_options.lossy_upsampling;
+        if !self.has_alpha() {
+            let reader = range_reader(&mut self.r, range)?;
+            return Vp8Decoder::decode_rows::<3>(reader, width, height, upsampling, |y, rows| {
+                f(y as u32, rows)
+            });
+        }
+        let alpha_range = self
+            .chunks
+            .get(&WebPRiffChunk::ALPH)
+            .ok_or(DecodingError::ChunkMissing)?
+            .clone();
+        let mut alpha =
+            read_alpha_chunk(&mut range_reader(&mut self.r, alpha_range)?, width, height)?;
+        extended::unfilter_alpha(&mut alpha.data, usize::from(width), alpha.filtering_method);
+        let reader = range_reader(&mut self.r, range)?;
+        let w = usize::from(width);
+        Vp8Decoder::decode_rows::<4>(reader, width, height, upsampling, |y, rows| {
+            let plane = &alpha.data[y * w..];
+            for (px, &a) in rows.chunks_exact_mut(4).zip(plane) {
+                px[3] = a;
+            }
+            f(y as u32, rows)
+        })
+    }
+
     /// Reads the next frame of the animation.
     ///
     /// The frame contents are written into `buf` and the method returns the duration of the frame

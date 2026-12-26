@@ -135,6 +135,31 @@ pub(crate) fn get_alpha_predictor(
     filtering_method: FilteringMethod,
     image_slice: &[u8],
 ) -> u8 {
+    alpha_predictor(x, y, width, filtering_method, |i| image_slice[i * 4 + 3])
+}
+
+/// Undoes an alpha plane's filtering in place: each value's predictor reads only values before
+/// it, which are already unfiltered, as `get_alpha_predictor` reads them from the output.
+pub(crate) fn unfilter_alpha(plane: &mut [u8], width: usize, filtering_method: FilteringMethod) {
+    if let FilteringMethod::None = filtering_method {
+        return;
+    }
+    for i in 0..plane.len() {
+        let predictor =
+            alpha_predictor(i % width, i / width, width, filtering_method, |j| plane[j]);
+        plane[i] = predictor.wrapping_add(plane[i]);
+    }
+}
+
+/// The predictor of the alpha value at (`x`, `y`), with `alpha(i)` the unfiltered alpha of
+/// pixel `i`.
+fn alpha_predictor(
+    x: usize,
+    y: usize,
+    width: usize,
+    filtering_method: FilteringMethod,
+    alpha: impl Fn(usize) -> u8,
+) -> u8 {
     match filtering_method {
         FilteringMethod::None => 0,
         FilteringMethod::Horizontal => {
@@ -142,10 +167,10 @@ pub(crate) fn get_alpha_predictor(
                 0
             } else if x == 0 {
                 let index = (y - 1) * width + x;
-                image_slice[index * 4 + 3]
+                alpha(index)
             } else {
                 let index = y * width + x - 1;
-                image_slice[index * 4 + 3]
+                alpha(index)
             }
         }
         FilteringMethod::Vertical => {
@@ -153,10 +178,10 @@ pub(crate) fn get_alpha_predictor(
                 0
             } else if y == 0 {
                 let index = y * width + x - 1;
-                image_slice[index * 4 + 3]
+                alpha(index)
             } else {
                 let index = (y - 1) * width + x;
-                image_slice[index * 4 + 3]
+                alpha(index)
             }
         }
         FilteringMethod::Gradient => {
@@ -164,21 +189,21 @@ pub(crate) fn get_alpha_predictor(
                 (0, 0) => (0, 0, 0),
                 (0, y) => {
                     let above_index = (y - 1) * width + x;
-                    let val = image_slice[above_index * 4 + 3];
+                    let val = alpha(above_index);
                     (val, val, val)
                 }
                 (x, 0) => {
                     let before_index = y * width + x - 1;
-                    let val = image_slice[before_index * 4 + 3];
+                    let val = alpha(before_index);
                     (val, val, val)
                 }
                 (x, y) => {
                     let left_index = y * width + x - 1;
-                    let left = image_slice[left_index * 4 + 3];
+                    let left = alpha(left_index);
                     let top_index = (y - 1) * width + x;
-                    let top = image_slice[top_index * 4 + 3];
+                    let top = alpha(top_index);
                     let top_left_index = (y - 1) * width + x - 1;
-                    let top_left = image_slice[top_left_index * 4 + 3];
+                    let top_left = alpha(top_left_index);
 
                     (left, top, top_left)
                 }

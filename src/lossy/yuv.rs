@@ -26,6 +26,8 @@
 //! would be (9*u0 + 3*u1 + 3*u2 + u3 + 8) / 16 and similar for the other pixels
 //! The edges are mirrored, so for the pixel 1 down and 0 from the left it uses (9*u0 + 3*u2 + 3*u0 + u2 + 8) / 16
 
+use crate::decoder::UpsamplingMethod;
+
 /// `_mm_mulhi_epu16` emulation
 fn mulhi(v: u8, coeff: u16) -> i32 {
     ((u32::from(v) * u32::from(coeff)) >> 8) as i32
@@ -148,6 +150,42 @@ pub(crate) fn fill_rgb_buffer_fancy<const BPP: usize>(
             &final_u_row[..chroma_width],
             &final_v_row[..chroma_width],
         );
+    }
+}
+
+/// Row `y` of a `height`-row image as `fill_rgb_buffer_fancy` (bilinear) or
+/// `fill_rgb_buffer_simple` writes it, from its luma row and `chroma(k)`, chroma row `k` as
+/// (u, v) cut to the chroma width: for a decode that holds only a few rows of the planes.
+pub(crate) fn fill_row<'a, const BPP: usize>(
+    out: &mut [u8],
+    y: usize,
+    height: usize,
+    y_row: &[u8],
+    chroma: impl Fn(usize) -> (&'a [u8], &'a [u8]),
+    upsampling: UpsamplingMethod,
+) {
+    match upsampling {
+        UpsamplingMethod::Simple => {
+            let (u, v) = chroma(y / 2);
+            fill_rgba_row_simple::<BPP>(y_row, u, v, out);
+        }
+        // The first row, and the last of an even height, have one chroma row; the others
+        // pair up (1 and 2, 3 and 4, ...) between chroma rows k and k + 1.
+        UpsamplingMethod::Bilinear if y == 0 => {
+            let (u, v) = chroma(0);
+            fill_row_fancy_with_1_uv_row::<BPP>(out, y_row, u, v);
+        }
+        UpsamplingMethod::Bilinear => {
+            let k = (y - 1) / 2;
+            if y % 2 == 1 && y + 1 == height {
+                let (u, v) = chroma(k);
+                fill_row_fancy_with_1_uv_row::<BPP>(out, y_row, u, v);
+            } else {
+                let (near, far) = if y % 2 == 1 { (k, k + 1) } else { (k + 1, k) };
+                let ((u1, v1), (u2, v2)) = (chroma(near), chroma(far));
+                fill_row_fancy_with_2_uv_rows::<BPP>(out, y_row, u1, u2, v1, v2);
+            }
+        }
     }
 }
 

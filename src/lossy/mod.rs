@@ -290,6 +290,11 @@ pub struct Vp8Decoder<R> {
 
     top_border_v: Vec<u8>,
     left_border_v: Vec<u8>,
+
+    // Row-wise decode (`decode_rows`): the planes hold two macroblock rows, from `win_mby`.
+    // Prediction reads only the borders above, so a row can be filtered once it is predicted.
+    rows: bool,
+    win_mby: usize,
 }
 
 impl<R: Read> Vp8Decoder<R> {
@@ -346,6 +351,9 @@ impl<R: Read> Vp8Decoder<R> {
 
             top_border_v: Vec::new(),
             left_border_v: Vec::new(),
+
+            rows: false,
+            win_mby: 0,
         }
     }
 
@@ -543,10 +551,14 @@ impl<R: Read> Vp8Decoder<R> {
         self.top = vec![PreviousMacroBlock::default(); self.mbwidth.into()];
         self.left = PreviousMacroBlock::default();
 
-        self.frame.ybuf =
-            vec![0u8; usize::from(self.mbwidth) * 16 * usize::from(self.mbheight) * 16];
-        self.frame.ubuf = vec![0u8; usize::from(self.mbwidth) * 8 * usize::from(self.mbheight) * 8];
-        self.frame.vbuf = vec![0u8; usize::from(self.mbwidth) * 8 * usize::from(self.mbheight) * 8];
+        let mbrows = if self.rows {
+            self.mbheight.min(2)
+        } else {
+            self.mbheight
+        };
+        self.frame.ybuf = vec![0u8; usize::from(self.mbwidth) * 16 * usize::from(mbrows) * 16];
+        self.frame.ubuf = vec![0u8; usize::from(self.mbwidth) * 8 * usize::from(mbrows) * 8];
+        self.frame.vbuf = vec![0u8; usize::from(self.mbwidth) * 8 * usize::from(mbrows) * 8];
 
         self.top_border_y = vec![127u8; self.frame.width as usize + 4 + 16];
         self.left_border_y = vec![129u8; 1 + 16];
@@ -711,7 +723,8 @@ impl<R: Read> Vp8Decoder<R> {
         }
 
         for y in 0usize..16 {
-            for (ybuf, &ws) in self.frame.ybuf[(mby * 16 + y) * mw * 16 + mbx * 16..][..16]
+            for (ybuf, &ws) in self.frame.ybuf
+                [((mby - self.win_mby) * 16 + y) * mw * 16 + mbx * 16..][..16]
                 .iter_mut()
                 .zip(ws[(1 + y) * stride + 1..][..16].iter())
             {
@@ -767,7 +780,7 @@ impl<R: Read> Vp8Decoder<R> {
         set_chroma_border(&mut self.left_border_v, &mut self.top_border_v, &vws, mbx);
 
         for y in 0usize..8 {
-            let uv_buf_index = (mby * 8 + y) * mw * 8 + mbx * 8;
+            let uv_buf_index = ((mby - self.win_mby) * 8 + y) * mw * 8 + mbx * 8;
             let ws_index = (1 + y) * stride + 1;
 
             for (((ub, vb), &uw), &vw) in self.frame.ubuf[uv_buf_index..][..8]
@@ -966,6 +979,8 @@ impl<R: Read> Vp8Decoder<R> {
     fn loop_filter(&mut self, mbx: usize, mby: usize, mb: &MacroBlock) {
         let luma_w = self.mbwidth as usize * 16;
         let chroma_w = self.mbwidth as usize * 8;
+        // The macroblock row's place in the planes.
+        let wy = mby - self.win_mby;
 
         let (filter_level, interior_limit, hev_threshold) = self.calculate_filter_parameters(mb);
 
@@ -982,7 +997,7 @@ impl<R: Read> Vp8Decoder<R> {
                 //simple loop filtering
                 if self.frame.filter_type {
                     for y in 0usize..16 {
-                        let y0 = mby * 16 + y;
+                        let y0 = wy * 16 + y;
                         let x0 = mbx * 16;
 
                         loop_filter::simple_segment_horizontal(
@@ -992,7 +1007,7 @@ impl<R: Read> Vp8Decoder<R> {
                     }
                 } else {
                     for y in 0usize..16 {
-                        let y0 = mby * 16 + y;
+                        let y0 = wy * 16 + y;
                         let x0 = mbx * 16;
 
                         loop_filter::macroblock_filter_horizontal(
@@ -1004,7 +1019,7 @@ impl<R: Read> Vp8Decoder<R> {
                     }
 
                     for y in 0usize..8 {
-                        let y0 = mby * 8 + y;
+                        let y0 = wy * 8 + y;
                         let x0 = mbx * 8;
 
                         loop_filter::macroblock_filter_horizontal(
@@ -1028,7 +1043,7 @@ impl<R: Read> Vp8Decoder<R> {
                 if self.frame.filter_type {
                     for x in (4usize..16 - 1).step_by(4) {
                         for y in 0..16 {
-                            let y0 = mby * 16 + y;
+                            let y0 = wy * 16 + y;
                             let x0 = mbx * 16 + x;
 
                             loop_filter::simple_segment_horizontal(
@@ -1040,7 +1055,7 @@ impl<R: Read> Vp8Decoder<R> {
                 } else {
                     for x in (4usize..16 - 3).step_by(4) {
                         for y in 0..16 {
-                            let y0 = mby * 16 + y;
+                            let y0 = wy * 16 + y;
                             let x0 = mbx * 16 + x;
 
                             loop_filter::subblock_filter_horizontal(
@@ -1053,7 +1068,7 @@ impl<R: Read> Vp8Decoder<R> {
                     }
 
                     for y in 0usize..8 {
-                        let y0 = mby * 8 + y;
+                        let y0 = wy * 8 + y;
                         let x0 = mbx * 8 + 4;
 
                         loop_filter::subblock_filter_horizontal(
@@ -1077,7 +1092,7 @@ impl<R: Read> Vp8Decoder<R> {
             if mby > 0 {
                 if self.frame.filter_type {
                     for x in 0usize..16 {
-                        let y0 = mby * 16;
+                        let y0 = wy * 16;
                         let x0 = mbx * 16 + x;
 
                         loop_filter::simple_segment_vertical(
@@ -1090,7 +1105,7 @@ impl<R: Read> Vp8Decoder<R> {
                 } else {
                     //if bottom macroblock, can only filter if there is 3 pixels below
                     for x in 0usize..16 {
-                        let y0 = mby * 16;
+                        let y0 = wy * 16;
                         let x0 = mbx * 16 + x;
 
                         loop_filter::macroblock_filter_vertical(
@@ -1104,7 +1119,7 @@ impl<R: Read> Vp8Decoder<R> {
                     }
 
                     for x in 0usize..8 {
-                        let y0 = mby * 8;
+                        let y0 = wy * 8;
                         let x0 = mbx * 8 + x;
 
                         loop_filter::macroblock_filter_vertical(
@@ -1132,7 +1147,7 @@ impl<R: Read> Vp8Decoder<R> {
                 if self.frame.filter_type {
                     for y in (4usize..16 - 1).step_by(4) {
                         for x in 0..16 {
-                            let y0 = mby * 16 + y;
+                            let y0 = wy * 16 + y;
                             let x0 = mbx * 16 + x;
 
                             loop_filter::simple_segment_vertical(
@@ -1146,7 +1161,7 @@ impl<R: Read> Vp8Decoder<R> {
                 } else {
                     for y in (4usize..16 - 3).step_by(4) {
                         for x in 0..16 {
-                            let y0 = mby * 16 + y;
+                            let y0 = wy * 16 + y;
                             let x0 = mbx * 16 + x;
 
                             loop_filter::subblock_filter_vertical(
@@ -1161,7 +1176,7 @@ impl<R: Read> Vp8Decoder<R> {
                     }
 
                     for x in 0..8 {
-                        let y0 = mby * 8 + 4;
+                        let y0 = wy * 8 + 4;
                         let x0 = mbx * 8 + x;
 
                         loop_filter::subblock_filter_vertical(
@@ -1243,6 +1258,106 @@ impl<R: Read> Vp8Decoder<R> {
         (filter_level, interior_limit, hev_threshold)
     }
 
+    /// Predicts macroblock row `mby` into the planes and appends its macroblocks to
+    /// `self.macroblocks`.
+    fn decode_mb_row(&mut self, mby: usize) -> Result<(), DecodingError> {
+        let p = mby % self.num_partitions as usize;
+        self.left = PreviousMacroBlock::default();
+
+        for mbx in 0..self.mbwidth as usize {
+            let mut mb = self.read_macroblock_header(mbx)?;
+            let blocks = if !mb.coeffs_skipped {
+                self.read_residual_data(&mut mb, mbx, p)?
+            } else {
+                if mb.luma_mode != LumaMode::B {
+                    self.left.complexity[0] = 0;
+                    self.top[mbx].complexity[0] = 0;
+                }
+
+                for i in 1usize..9 {
+                    self.left.complexity[i] = 0;
+                    self.top[mbx].complexity[i] = 0;
+                }
+
+                [0i32; 384]
+            };
+
+            self.intra_predict_luma(mbx, mby, &mb, &blocks);
+            self.intra_predict_chroma(mbx, mby, &mb, &blocks);
+
+            self.macroblocks.push(mb);
+        }
+
+        self.left_border_y = vec![129u8; 1 + 16];
+        self.left_border_u = vec![129u8; 1 + 8];
+        self.left_border_v = vec![129u8; 1 + 8];
+        Ok(())
+    }
+
+    /// Decodes a `width` x `height` frame row by row: the rows of `decode_frame` then
+    /// `Frame::fill_rgb` (`BPP` 3) or `fill_rgba` (`BPP` 4, alpha left as it is), but the planes
+    /// hold two macroblock rows instead of the frame. Each run of finished rows (16 at most) goes
+    /// to `f(first_row, rows)` as soon as it is final.
+    pub(crate) fn decode_rows<const BPP: usize>(
+        r: R,
+        width: u16,
+        height: u16,
+        upsampling: UpsamplingMethod,
+        mut f: impl FnMut(usize, &mut [u8]),
+    ) -> Result<(), DecodingError> {
+        let mut d = Self::new(r);
+        d.rows = true;
+        d.read_frame_header()?;
+        if (d.frame.width, d.frame.height) != (width, height) {
+            return Err(DecodingError::InconsistentImageSizes);
+        }
+        let (w, h) = (usize::from(width), usize::from(height));
+        let mbw = usize::from(d.mbwidth);
+        let (luma_w, chroma_w, cw) = (16 * mbw, 8 * mbw, w.div_ceil(2));
+        let mut strip = vec![0u8; 16 * w * BPP];
+        let mut next = 0;
+        for mby in 0..usize::from(d.mbheight) {
+            if mby >= 2 {
+                // Slide the planes down a macroblock row: the last one's bottom rows are not
+                // final until this one is filtered.
+                d.frame.ybuf.copy_within(16 * luma_w.., 0);
+                d.frame.ubuf.copy_within(8 * chroma_w.., 0);
+                d.frame.vbuf.copy_within(8 * chroma_w.., 0);
+                d.win_mby += 1;
+            }
+            d.macroblocks.clear();
+            d.decode_mb_row(mby)?;
+            for mbx in 0..mbw {
+                let mb = d.macroblocks[mbx];
+                d.loop_filter(mbx, mby, &mb);
+            }
+            // Filtering the next row changes up to 3 luma and chroma rows above it, and fancy
+            // upsampling reads the chroma row below: up to 8 rows into this one are final.
+            let end = if mby + 1 == usize::from(d.mbheight) {
+                h
+            } else {
+                mby * 16 + 8
+            };
+            while next < end {
+                let n = (end - next).min(16);
+                let (y0, c0) = (d.win_mby * 16, d.win_mby * 8);
+                let (frame, strip) = (&d.frame, &mut strip[..n * w * BPP]);
+                let chroma = |k: usize| {
+                    let at = (k - c0) * chroma_w;
+                    (&frame.ubuf[at..][..cw], &frame.vbuf[at..][..cw])
+                };
+                for (i, out) in strip.chunks_exact_mut(w * BPP).enumerate() {
+                    let y = next + i;
+                    let luma = &frame.ybuf[(y - y0) * luma_w..][..w];
+                    yuv::fill_row::<BPP>(out, y, h, luma, chroma, upsampling);
+                }
+                f(next, strip);
+                next += n;
+            }
+        }
+        Ok(())
+    }
+
     /// Decodes the current frame
     pub fn decode_frame(r: R) -> Result<Frame, DecodingError> {
         let decoder = Self::new(r);
@@ -1253,36 +1368,7 @@ impl<R: Read> Vp8Decoder<R> {
         self.read_frame_header()?;
 
         for mby in 0..self.mbheight as usize {
-            let p = mby % self.num_partitions as usize;
-            self.left = PreviousMacroBlock::default();
-
-            for mbx in 0..self.mbwidth as usize {
-                let mut mb = self.read_macroblock_header(mbx)?;
-                let blocks = if !mb.coeffs_skipped {
-                    self.read_residual_data(&mut mb, mbx, p)?
-                } else {
-                    if mb.luma_mode != LumaMode::B {
-                        self.left.complexity[0] = 0;
-                        self.top[mbx].complexity[0] = 0;
-                    }
-
-                    for i in 1usize..9 {
-                        self.left.complexity[i] = 0;
-                        self.top[mbx].complexity[i] = 0;
-                    }
-
-                    [0i32; 384]
-                };
-
-                self.intra_predict_luma(mbx, mby, &mb, &blocks);
-                self.intra_predict_chroma(mbx, mby, &mb, &blocks);
-
-                self.macroblocks.push(mb);
-            }
-
-            self.left_border_y = vec![129u8; 1 + 16];
-            self.left_border_u = vec![129u8; 1 + 8];
-            self.left_border_v = vec![129u8; 1 + 8];
+            self.decode_mb_row(mby)?;
         }
 
         //do loop filtering
