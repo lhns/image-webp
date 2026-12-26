@@ -306,19 +306,22 @@ pub(crate) fn read_alpha_chunk<R: BufRead>(
         _ => return Err(DecodingError::InvalidCompressionMethod),
     };
 
+    let pixels = usize::from(width)
+        .checked_mul(usize::from(height))
+        .ok_or(DecodingError::ImageTooLarge)?;
     let data = if lossless_compression {
         let mut decoder = LosslessDecoder::new(reader);
 
-        let mut data = vec![0; usize::from(width) * usize::from(height) * 4];
+        let mut data = vec![0; pixels.checked_mul(4).ok_or(DecodingError::ImageTooLarge)?];
         decoder.decode_frame(u32::from(width), u32::from(height), true, &mut data)?;
 
-        let mut green = vec![0; usize::from(width) * usize::from(height)];
+        let mut green = vec![0; pixels];
         for (rgba_val, green_val) in data.chunks_exact(4).zip(green.iter_mut()) {
             *green_val = rgba_val[1];
         }
         green
     } else {
-        let mut framedata = vec![0; width as usize * height as usize];
+        let mut framedata = vec![0; pixels];
         reader.read_exact(&mut framedata)?;
         framedata
     };

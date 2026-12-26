@@ -767,6 +767,14 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
                 f(y as u32, rows)
             });
         }
+        // The frame's size before the alpha plane is allocated from the canvas's.
+        let mut head = [0u8; 10];
+        range_reader(&mut self.r, range.clone())?.read_exact(&mut head)?;
+        let frame_w = u16::from_le_bytes([head[6], head[7]]) & 0x3FFF;
+        let frame_h = u16::from_le_bytes([head[8], head[9]]) & 0x3FFF;
+        if (frame_w, frame_h) != (width, height) {
+            return Err(DecodingError::InconsistentImageSizes);
+        }
         let alpha_range = self
             .chunks
             .get(&WebPRiffChunk::ALPH)
